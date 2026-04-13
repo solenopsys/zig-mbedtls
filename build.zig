@@ -79,7 +79,7 @@ fn addMbedtlsBuild(
         b.fmt("-DCMAKE_C_COMPILER_TARGET={s}", .{target_triple}),
         "-DENABLE_TESTING=OFF",
         "-DENABLE_PROGRAMS=OFF",
-        "-DGEN_FILES=OFF",
+        "-DGEN_FILES=ON",
         "-DMBEDTLS_FATAL_WARNINGS=OFF",
         "-DUSE_SHARED_MBEDTLS_LIBRARY=ON",
         "-DUSE_STATIC_MBEDTLS_LIBRARY=OFF",
