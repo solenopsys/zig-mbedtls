@@ -1,0 +1,235 @@
+const std = @import("std");
+const build_utils = @import("build_utils.zig");
+
+const TargetParts = struct {
+    arch: []const u8,
+    libc: []const u8,
+};
+
+const MbedtlsBuild = struct {
+    install_step: *std.Build.Step,
+    install_dir: []const u8,
+};
+
+fn getCmakeBuildType(optimize: std.builtin.OptimizeMode) []const u8 {
+    return switch (optimize) {
+        .Debug => "Debug",
+        .ReleaseSafe => "RelWithDebInfo",
+        .ReleaseFast => "Release",
+        .ReleaseSmall => "MinSizeRel",
+    };
+}
+
+fn getTargetParts(target: std.Build.ResolvedTarget) TargetParts {
+    if (target.result.os.tag != .linux) {
+        std.debug.panic("mbedtls wrapper supports linux targets only, got {s}", .{
+            @tagName(target.result.os.tag),
+        });
+    }
+
+    const arch = switch (target.result.cpu.arch) {
+        .x86_64 => "x86_64",
+        .aarch64 => "aarch64",
+        else => std.debug.panic("unsupported cpu arch for mbedtls: {s}", .{
+            @tagName(target.result.cpu.arch),
+        }),
+    };
+
+    const libc = switch (target.result.abi) {
+        .gnu, .gnueabi, .gnueabihf => "gnu",
+        .musl, .musleabi, .musleabihf => "musl",
+        else => std.debug.panic("unsupported abi for mbedtls: {s}", .{
+            @tagName(target.result.abi),
+        }),
+    };
+
+    return .{
+        .arch = arch,
+        .libc = libc,
+    };
+}
+
+fn addMbedtlsBuild(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) MbedtlsBuild {
+    const target_str = build_utils.getTargetString(target);
+    const cmake_build_type = getCmakeBuildType(optimize);
+    const target_parts = getTargetParts(target);
+    const target_triple = b.fmt("{s}-linux-{s}", .{ target_parts.arch, target_parts.libc });
+
+    const cmake_build_dir = b.fmt(".zig-cache/mbedtls/{s}/{s}", .{ target_str, cmake_build_type });
+    const cmake_install_dir = b.fmt("{s}/install", .{cmake_build_dir});
+
+    const configure = b.addSystemCommand(&[_][]const u8{
+        "cmake",
+        "-S",
+        "vendor/mbedtls",
+        "-B",
+        cmake_build_dir,
+        "-G",
+        "Ninja",
+        b.fmt("-DCMAKE_BUILD_TYPE={s}", .{cmake_build_type}),
+        "-DCMAKE_SYSTEM_NAME=Linux",
+        b.fmt("-DCMAKE_SYSTEM_PROCESSOR={s}", .{target_parts.arch}),
+        "-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY",
+        "-DCMAKE_C_COMPILER=zig",
+        "-DCMAKE_C_COMPILER_ARG1=cc",
+        b.fmt("-DCMAKE_C_COMPILER_TARGET={s}", .{target_triple}),
+        "-DENABLE_TESTING=OFF",
+        "-DENABLE_PROGRAMS=OFF",
+        "-DGEN_FILES=OFF",
+        "-DMBEDTLS_FATAL_WARNINGS=OFF",
+        "-DUSE_SHARED_MBEDTLS_LIBRARY=ON",
+        "-DUSE_STATIC_MBEDTLS_LIBRARY=OFF",
+    });
+    configure.setName(b.fmt("configure mbedtls ({s})", .{target_str}));
+
+    const build_cmd = b.addSystemCommand(&[_][]const u8{
+        "cmake",
+        "--build",
+        cmake_build_dir,
+        "--config",
+        cmake_build_type,
+        "--target",
+        "lib",
+        "--parallel",
+    });
+    build_cmd.setName(b.fmt("build mbedtls ({s})", .{target_str}));
+    build_cmd.step.dependOn(&configure.step);
+
+    const install_cmd = b.addSystemCommand(&[_][]const u8{
+        "cmake",
+        "--install",
+        cmake_build_dir,
+        "--prefix",
+        cmake_install_dir,
+    });
+    install_cmd.setName(b.fmt("install mbedtls ({s})", .{target_str}));
+    install_cmd.step.dependOn(&build_cmd.step);
+
+    return .{
+        .install_step = &install_cmd.step,
+        .install_dir = cmake_install_dir,
+    };
+}
+
+fn addInstallLibFromMbedtls(
+    b: *std.Build,
+    mbedtls_build: MbedtlsBuild,
+    source_name: []const u8,
+    install_name: []const u8,
+) *std.Build.Step.InstallFile {
+    const source = b.fmt("{s}/lib/{s}", .{ mbedtls_build.install_dir, source_name });
+    const install = b.addInstallFileWithDir(.{ .cwd_relative = source }, .lib, install_name);
+    install.step.dependOn(mbedtls_build.install_step);
+    return install;
+}
+
+fn buildForTarget(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    artifacts_dir: []const u8,
+    hashes: *std.StringHashMap([]const u8),
+    json_step: *build_utils.WriteJsonStep,
+) void {
+    const target_str = build_utils.getTargetString(target);
+
+    const mbedtls_name = build_utils.getLibName(std.heap.page_allocator, "mbedtls", target_str);
+    const mbedx509_name = build_utils.getLibName(std.heap.page_allocator, "mbedx509", target_str);
+    const mbedcrypto_name = build_utils.getLibName(std.heap.page_allocator, "mbedcrypto", target_str);
+
+    const mbedtls_build = addMbedtlsBuild(b, target, optimize);
+
+    const install_mbedtls = addInstallLibFromMbedtls(
+        b,
+        mbedtls_build,
+        "libmbedtls.so",
+        b.fmt("lib{s}.so", .{mbedtls_name}),
+    );
+    const install_mbedx509 = addInstallLibFromMbedtls(
+        b,
+        mbedtls_build,
+        "libmbedx509.so",
+        b.fmt("lib{s}.so", .{mbedx509_name}),
+    );
+    const install_mbedcrypto = addInstallLibFromMbedtls(
+        b,
+        mbedtls_build,
+        "libmbedcrypto.so",
+        b.fmt("lib{s}.so", .{mbedcrypto_name}),
+    );
+
+    const hash_step = build_utils.HashAndMoveStep.create(
+        b,
+        mbedtls_name,
+        target_str,
+        artifacts_dir,
+        hashes,
+    );
+    hash_step.step.dependOn(&install_mbedtls.step);
+    hash_step.step.dependOn(&install_mbedx509.step);
+    hash_step.step.dependOn(&install_mbedcrypto.step);
+
+    json_step.step.dependOn(&hash_step.step);
+}
+
+pub fn build(b: *std.Build) void {
+    const optimize = b.standardOptimizeOption(.{});
+    const artifacts_dir = "../../artifacts/libs";
+    const json_path = "current.json";
+
+    const build_all = b.option(bool, "all", "Build for all supported targets") orelse false;
+
+    if (build_all) {
+        const hashes = build_utils.createHashMap(b);
+        const json_step = build_utils.WriteJsonStep.create(b, hashes, json_path);
+
+        for (build_utils.supported_targets) |query| {
+            const target = b.resolveTargetQuery(query);
+            buildForTarget(b, target, optimize, artifacts_dir, hashes, json_step);
+        }
+
+        b.default_step.dependOn(&json_step.step);
+    } else {
+        const target = b.standardTargetOptions(.{});
+        const mbedtls_build = addMbedtlsBuild(b, target, optimize);
+
+        const install_mbedtls = addInstallLibFromMbedtls(
+            b,
+            mbedtls_build,
+            "libmbedtls.so",
+            "libmbedtls.so",
+        );
+        const install_mbedx509 = addInstallLibFromMbedtls(
+            b,
+            mbedtls_build,
+            "libmbedx509.so",
+            "libmbedx509.so",
+        );
+        const install_mbedcrypto = addInstallLibFromMbedtls(
+            b,
+            mbedtls_build,
+            "libmbedcrypto.so",
+            "libmbedcrypto.so",
+        );
+
+        const copy_headers = b.addSystemCommand(&[_][]const u8{
+            "bash",
+            "-lc",
+            b.fmt(
+                "mkdir -p zig-out/include && rm -rf zig-out/include/mbedtls zig-out/include/psa && cp -a {0s}/include/mbedtls zig-out/include/ && cp -a {0s}/include/psa zig-out/include/",
+                .{mbedtls_build.install_dir},
+            ),
+        });
+        copy_headers.setName("install mbedtls headers");
+        copy_headers.step.dependOn(mbedtls_build.install_step);
+
+        b.getInstallStep().dependOn(&install_mbedtls.step);
+        b.getInstallStep().dependOn(&install_mbedx509.step);
+        b.getInstallStep().dependOn(&install_mbedcrypto.step);
+        b.getInstallStep().dependOn(&copy_headers.step);
+    }
+}
