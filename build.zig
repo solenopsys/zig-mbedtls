@@ -74,9 +74,10 @@ fn addMbedtlsBuild(
         "-DCMAKE_SYSTEM_NAME=Linux",
         b.fmt("-DCMAKE_SYSTEM_PROCESSOR={s}", .{target_parts.arch}),
         "-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY",
-        "-DCMAKE_C_COMPILER=zig",
-        "-DCMAKE_C_COMPILER_ARG1=cc",
+        b.fmt("-DCMAKE_C_COMPILER={s};cc", .{b.graph.zig_exe}),
         b.fmt("-DCMAKE_C_COMPILER_TARGET={s}", .{target_triple}),
+        "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON",
+        "-DCMAKE_INSTALL_RPATH=$ORIGIN",
         "-DENABLE_TESTING=OFF",
         "-DENABLE_PROGRAMS=OFF",
         "-DGEN_FILES=ON",
@@ -140,6 +141,7 @@ fn buildForTarget(
     const mbedtls_name = build_utils.getLibName(std.heap.page_allocator, "mbedtls", target_str);
     const mbedx509_name = build_utils.getLibName(std.heap.page_allocator, "mbedx509", target_str);
     const mbedcrypto_name = build_utils.getLibName(std.heap.page_allocator, "mbedcrypto", target_str);
+    const tfpsacrypto_name = build_utils.getLibName(std.heap.page_allocator, "tfpsacrypto", target_str);
 
     const mbedtls_build = addMbedtlsBuild(b, target, optimize);
 
@@ -161,6 +163,12 @@ fn buildForTarget(
         "libmbedcrypto.so",
         b.fmt("lib{s}.so", .{mbedcrypto_name}),
     );
+    const install_tfpsacrypto = addInstallLibFromMbedtls(
+        b,
+        mbedtls_build,
+        "libtfpsacrypto.so",
+        b.fmt("lib{s}.so", .{tfpsacrypto_name}),
+    );
 
     const hash_step = build_utils.HashAndMoveStep.create(
         b,
@@ -172,6 +180,7 @@ fn buildForTarget(
     hash_step.step.dependOn(&install_mbedtls.step);
     hash_step.step.dependOn(&install_mbedx509.step);
     hash_step.step.dependOn(&install_mbedcrypto.step);
+    hash_step.step.dependOn(&install_tfpsacrypto.step);
 
     json_step.step.dependOn(&hash_step.step);
 }
@@ -215,6 +224,36 @@ pub fn build(b: *std.Build) void {
             "libmbedcrypto.so",
             "libmbedcrypto.so",
         );
+        const install_tfpsacrypto = addInstallLibFromMbedtls(
+            b,
+            mbedtls_build,
+            "libtfpsacrypto.so",
+            "libtfpsacrypto.so",
+        );
+        const install_mbedtls_soname = addInstallLibFromMbedtls(
+            b,
+            mbedtls_build,
+            "libmbedtls.so.23",
+            "libmbedtls.so.23",
+        );
+        const install_mbedx509_soname = addInstallLibFromMbedtls(
+            b,
+            mbedtls_build,
+            "libmbedx509.so.9",
+            "libmbedx509.so.9",
+        );
+        const install_mbedcrypto_soname = addInstallLibFromMbedtls(
+            b,
+            mbedtls_build,
+            "libmbedcrypto.so.18",
+            "libmbedcrypto.so.18",
+        );
+        const install_tfpsacrypto_soname = addInstallLibFromMbedtls(
+            b,
+            mbedtls_build,
+            "libtfpsacrypto.so.2",
+            "libtfpsacrypto.so.2",
+        );
 
         const copy_headers = b.addSystemCommand(&[_][]const u8{
             "bash",
@@ -230,6 +269,11 @@ pub fn build(b: *std.Build) void {
         b.getInstallStep().dependOn(&install_mbedtls.step);
         b.getInstallStep().dependOn(&install_mbedx509.step);
         b.getInstallStep().dependOn(&install_mbedcrypto.step);
+        b.getInstallStep().dependOn(&install_tfpsacrypto.step);
+        b.getInstallStep().dependOn(&install_mbedtls_soname.step);
+        b.getInstallStep().dependOn(&install_mbedx509_soname.step);
+        b.getInstallStep().dependOn(&install_mbedcrypto_soname.step);
+        b.getInstallStep().dependOn(&install_tfpsacrypto_soname.step);
         b.getInstallStep().dependOn(&copy_headers.step);
     }
 }

@@ -12,7 +12,7 @@ stable for cross-target wrapper builds.
 
 Prerequisites:
 
-- Zig `0.15.2+`
+- Zig `0.16.0+`
 - `cmake` and `ninja`
 
 Initialize vendor submodules:
