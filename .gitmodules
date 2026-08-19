@@ -1,3 +1,3 @@
-[submodule "vendor/mbedtls"]
+[submodule "vendor/mbedtls-vendor"]
 	path = vendor/mbedtls-vendor
 	url = https://github.com/Mbed-TLS/mbedtls.git
